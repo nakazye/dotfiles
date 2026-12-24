@@ -146,7 +146,7 @@
         :url "https://github.com/purcell/envrc"
         :ensure t
         :preface
-        ;; projectile-compile-project 等が内部で呼ぶ compile は compilation バッファを作成してから
+        ;; project-compile 等が内部で呼ぶ compile は compilation バッファを作成してから
         ;; プロセスを起動するが、envrc は非同期で環境変数を適用するため compilation-mode-hook
         ;; では起動タイミングに間に合わない。
         ;; .envrc が存在する場合はコマンドを direnv exec でラップして、
@@ -356,59 +356,25 @@
         ;;; 指定した *-ts-mode に major-mode-remap-alist 経由で切り替える (Emacs 31+)
         ;;; 例: java-mode → java-ts-mode, python-mode → python-ts-mode
         (treesit-enabled-modes . '(java-ts-mode python-ts-mode))
-        ;;; 構文定義ファイル
-        (treesit-language-source-alist
-         . '(
-             ;; 公式
-             (bash "https://github.com/tree-sitter/tree-sitter-bash")
-             (c "https://github.com/tree-sitter/tree-sitter-c")
-             (cpp "https://github.com/tree-sitter/tree-sitter-cpp")
-             (css "https://github.com/tree-sitter/tree-sitter-css")
-             (html "https://github.com/tree-sitter/tree-sitter-html")
-             (java "https://github.com/tree-sitter/tree-sitter-java")
-             (javascript "https://github.com/tree-sitter/tree-sitter-javascript" "master" "src")
-             (json "https://github.com/tree-sitter/tree-sitter-json")
-             (nix "https://github.com/nix-community/tree-sitter-nix")
-             (python "https://github.com/tree-sitter/tree-sitter-python")
-             (tsx "https://github.com/tree-sitter/tree-sitter-typescript" "master" "tsx/src")
-             (typescript "https://github.com/tree-sitter/tree-sitter-typescript" "master" "typescript/src")
-             ;; 3rd party
-             (make "https://github.com/alemuller/tree-sitter-make")
-             (yaml "https://github.com/ikatyang/tree-sitter-yaml")
-             ))
+        ;;; 必要な文法が無ければ、モードを開いた時に確認してからインストールする (Emacs 31+)
+        ;;; 文法の取得元は各 *-ts-mode が自分に合うバージョンで登録してくれる
+        (treesit-auto-install-grammar . 'ask)
         :config
         ;;; ハイライトレベルの設定Max(4)
         (setq treesit-font-lock-level 4)
-        ;;; :customで設定したリストを参照するため:configで実行（:initは:customより先に走るため不可）
-        ;; macOSでNix GCCを使うとシステムヘッダが見つからないため、macOSのみシステムclangを使用
-        ;; treesit-install-language-grammarはlang1引数のみ受け付けるため、cc/c++はalist側に設定する
+        ;;; Emacs標準のts-modeが登録しない文法だけ自前で追加する
+        ;;; (:customで上書きすると、先に読み込まれたts-modeの登録を消してしまうのでadd-to-listにする)
+        (add-to-list 'treesit-language-source-alist
+                     '(nix "https://github.com/nix-community/tree-sitter-nix"))
+        ;;; macOSでNix GCCを使うとシステムヘッダが見つからないため、文法のビルド時はシステムのclangを使う
+        ;;; ビルド時のコンパイラは exec-path から "cc"/"c++" を探して決まるので、/usr/bin を優先させる
+        ;;; (手動の treesit-install-language-grammar も、モード起動時の自動インストールもここを通る)
         (when (eq system-type 'darwin)
-          (setq treesit-language-source-alist
-                (mapcar (lambda (entry)
-                          (let* ((lang (car entry))
-                                 (rest (cdr entry))
-                                 (url (car rest))
-                                 (rev (nth 1 rest))
-                                 (dir (nth 2 rest)))
-                            (list lang url rev dir "/usr/bin/cc" "/usr/bin/c++")))
-                        treesit-language-source-alist)))
-        ;;; 文法のビルドは時間がかかり起動が止まって見えるので、起動時は不足の通知だけにする
-        ;;; 新しい環境では M-x my/treesit-install-missing-grammars を実行する
-        (defun my/treesit-missing-grammars ()
-          "`treesit-language-source-alist'のうち未インストールの言語のリストを返す。"
-          (seq-remove (lambda (lang) (treesit-language-available-p lang nil))
-                      (mapcar #'car treesit-language-source-alist)))
-        (defun my/treesit-install-missing-grammars ()
-          "未インストールのtree-sitter文法をまとめてインストールする。"
-          (interactive)
-          (let ((missing (my/treesit-missing-grammars)))
-            (if (null missing)
-                (message "tree-sitter: 全ての文法がインストール済みです")
-              (mapc #'treesit-install-language-grammar missing)
-              (message "tree-sitter: インストールしました: %s" missing))))
-        (when-let* ((missing (my/treesit-missing-grammars)))
-          (message "tree-sitter: 未インストールの文法があります %s (M-x my/treesit-install-missing-grammars)"
-                   missing))
+          (defun my/treesit-use-system-cc (orig-fn &rest args)
+            "macOSで文法をビルドする時に/usr/binのcc/c++を使わせる。"
+            (let ((exec-path (cons "/usr/bin" exec-path)))
+              (apply orig-fn args)))
+          (advice-add 'treesit-install-language-grammar :around #'my/treesit-use-system-cc))
         ))
 
     (leaf *ウィンドウ操作を便利に --------------------------------------------------------
@@ -569,172 +535,151 @@
         :doc "M-(       : puni-syntactic-forward-punct  (次の括弧へ)"
         :doc "M-)       : puni-syntactic-backward-punct (前の括弧へ)"
         :ensure t
-        :global-minor-mode puni-global-mode)
+        :global-minor-mode puni-global-mode
+        ;; ミニバッファではpuniを無効にする（vertico-directoryのDEL等をpuniに奪われないように）
+        :hook (minibuffer-setup-hook . puni-disable-puni-mode))
 
     ) ; end of 括弧やS式の構造化編集
 
     ) ; end of ファイル編集設定===========================================================
 
 
-  (leaf *hydra設定=======================================================================
-    :doc "すべてのhydra定義を一箇所にまとめる"
+  (leaf *transientメニュー設定=============================================================
+    :doc "すべてのメニュー定義を一箇所にまとめる（hydraから移行）"
+    :doc "transientはEmacs 28+ビルトイン。magitと同じ見た目と操作感"
+    :doc "どのメニューも q または C-g で閉じる"
+    :doc "ウィンドウサイズ/Puni/DAPは連続操作できるよう、実行後もメニューを開いたままにしている"
     :config
-    (leaf hydra
-      :ensure t
+    (leaf transient
+      :require t
       :config
-      ;; ウィンドウサイズ変更
-      (defhydra hydra-window-resize (:hint nil)
-        "
-ウィンドウサイズ: _h_:←  _l_:→  _k_:↑  _j_:↓  _=_:均等  _q_:終了
-"
-        ("h" shrink-window-horizontally)
-        ("l" enlarge-window-horizontally)
-        ("k" shrink-window)
-        ("j" enlarge-window)
-        ("=" balance-windows)
-        ("q" nil :exit t))
+      ;; ウィンドウサイズ変更（連続操作）
+      (transient-define-prefix my/transient-window-resize ()
+        "ウィンドウサイズ変更"
+        :transient-suffix 'transient--do-stay
+        [["ウィンドウサイズ"
+          ("h" "←" shrink-window-horizontally)
+          ("l" "→" enlarge-window-horizontally)
+          ("k" "↑" shrink-window)
+          ("j" "↓" enlarge-window)]
+         [""
+          ("=" "均等" balance-windows)
+          ("q" "終了" transient-quit-one)]])
 
       ;; 開発UI (ツリー表示、LSP、Git、Term、表示設定)
-      (defhydra hydra-dev-ui (:hint nil)
-        "
-─── Dev UI ───────────────────────────────────────────
- Tree     _t_:treemacs
- LSP      _s_:symbols  _E_:errors  _r_:refs  _i_:impl  _c_:call  _y_:type
- Git      _g_:magit  _f_:forge-pull
- Term     _v_:vterm  _e_:eat
- Display  _G_:git-gutter  _l_:line-num  _C_:colorful  _R_:rainbow  _F_:flymake
-─────────────────────────────────────────── _q_:終了 ──
-"
-        ;; Tree
-        ("t" treemacs)
-        ;; LSP
-        ("s" lsp-treemacs-symbols)
-        ("E" lsp-treemacs-errors-list)
-        ("r" lsp-treemacs-references)
-        ("i" lsp-treemacs-implementations)
-        ("c" lsp-treemacs-call-hierarchy)
-        ("y" lsp-treemacs-type-hierarchy)
-        ;; Git
-        ("g" my/magit :exit t)
-        ("f" forge-pull :exit t)
-        ;; Term
-        ("v" vterm-toggle :exit t)
-        ("e" my/eat-toggle :exit t)
-        ;; Display
-        ("G" git-gutter-mode)
-        ("l" display-line-numbers-mode)
-        ("C" colorful-mode)
-        ("R" rainbow-delimiters-mode)
-        ("F" flymake-mode)
-        ("q" nil :exit t))
+      ;; 画面を開くものは実行後にメニューを閉じ、表示の切り替えだけは開いたままにする
+      (transient-define-prefix my/transient-dev-ui ()
+        "開発UI"
+        [["Tree"
+          ("t" "treemacs" treemacs)]
+         ["LSP"
+          ("s" "symbols" lsp-treemacs-symbols)
+          ("E" "errors" lsp-treemacs-errors-list)
+          ("r" "refs" lsp-treemacs-references)
+          ("i" "impl" lsp-treemacs-implementations)
+          ("c" "call" lsp-treemacs-call-hierarchy)
+          ("y" "type" lsp-treemacs-type-hierarchy)]
+         ["Git"
+          ("g" "magit" my/magit)
+          ("f" "forge-pull" forge-pull)]
+         ["Term"
+          ("v" "vterm" vterm-toggle)
+          ("e" "eat" my/eat-toggle)]
+         ["Display (切り替え)"
+          ("G" "git-gutter" git-gutter-mode :transient t)
+          ("l" "line-num" display-line-numbers-mode :transient t)
+          ("C" "colorful" colorful-mode :transient t)
+          ("R" "rainbow" rainbow-delimiters-mode :transient t)
+          ("F" "flymake" flymake-mode :transient t)]]
+        [("q" "終了" transient-quit-one)])
 
       ;; 開発ツール (Webプレビュー)
-      (defhydra hydra-dev-tool (:hint nil)
-        "
-─── Dev Tool ─────────────────────────────────────────
- Web Preview (localhost:8080)
-   _s_:サーバ起動 (httpd-serve-directory)
-   _b_:ブラウザで開く (browse-url)
-   停止: M-x list-processes → d
-─────────────────────────────────────────── _q_:終了 ──
-"
-        ("s" httpd-serve-directory)
-        ("b" (browse-url "http://localhost:8080/"))
-        ("q" nil :exit t))
+      (transient-define-prefix my/transient-dev-tool ()
+        "開発ツール"
+        ["Web Preview (localhost:8080)  停止: M-x list-processes → d"
+         ("s" "サーバ起動 (httpd-serve-directory)" httpd-serve-directory)
+         ("b" "ブラウザで開く (browse-url)"
+          (lambda () (interactive) (browse-url "http://localhost:8080/")))
+         ("q" "終了" transient-quit-one)])
 
       ;; 編集
-      (defhydra hydra-edit (:hint nil :exit t)
-        "
-─── Edit ─────────────────────────────────────────────
- _w_:行末空白削除 (delete-trailing-whitespace)
- _t_:タブ→スペース (untabify)
- _u_:undo履歴 (vundo)
-─────────────────────────────────────────── _q_:終了 ──
-"
-        ("w" delete-trailing-whitespace)
-        ("t" untabify)
-        ("u" vundo)
-        ("q" nil))
+      (transient-define-prefix my/transient-edit ()
+        "編集"
+        ["Edit"
+         ("w" "行末空白削除 (delete-trailing-whitespace)" delete-trailing-whitespace)
+         ("t" "タブ→スペース (untabify)" untabify)
+         ("u" "undo履歴 (vundo)" vundo)
+         ("q" "終了" transient-quit-one)])
 
-      ;; Puni (S式操作)
-      (defhydra hydra-puni (:hint nil)
-        "
-puni: _m_:S式選択 _l_:括弧内選択 _M_:括弧含め選択 _e_:範囲拡張
-      _(_:() _[_:[] _{_:{} _<_:<>
-      _p_:括弧削除 _s_:slurp _b_:barf  _q_:終了
-"
-        ;; 選択
-        ("m" puni-mark-sexp-at-point)
-        ("l" puni-mark-list-around-point)
-        ("M" puni-mark-sexp-around-point)
-        ("e" puni-expand-region)
-        ;; 括弧制御
-        ("(" puni-wrap-round)
-        ("[" puni-wrap-square)
-        ("{" puni-wrap-curly)
-        ("<" puni-wrap-angle)
-        ("p" puni-splice)
-        ;; Slurp Barf
-        ("s" puni-slurp-forward)
-        ("b" puni-barf-forward)
-        ("q" nil :exit t))
+      ;; Puni (S式操作・連続操作)
+      (transient-define-prefix my/transient-puni ()
+        "Puni (S式操作)"
+        :transient-suffix 'transient--do-stay
+        [["選択"
+          ("m" "S式選択" puni-mark-sexp-at-point)
+          ("l" "括弧内選択" puni-mark-list-around-point)
+          ("M" "括弧含め選択" puni-mark-sexp-around-point)
+          ("e" "範囲拡張" puni-expand-region)]
+         ["括弧で囲む"
+          ("(" "()" puni-wrap-round)
+          ("[" "[]" puni-wrap-square)
+          ("{" "{}" puni-wrap-curly)
+          ("<" "<>" puni-wrap-angle)]
+         ["括弧制御"
+          ("p" "括弧削除" puni-splice)
+          ("s" "slurp" puni-slurp-forward)
+          ("b" "barf" puni-barf-forward)
+          ("q" "終了" transient-quit-one)]])
 
-      ;; Projectile
-      (defhydra hydra-projectile (:hint nil :exit t)
-        "
- 基本操作
-   _p_ プロジェクト切り替え   _f_ ファイル検索   _b_ バッファ切り替え
-   _D_ dired                  _k_ バッファ全削除 _i_ キャッシュ無効化
+      ;; プロジェクト (project.el)
+      (transient-define-prefix my/transient-project ()
+        "プロジェクト"
+        [["基本操作"
+          ("p" "プロジェクト切り替え" project-switch-project)
+          ("f" "ファイル検索" project-find-file)
+          ("b" "バッファ切り替え" consult-project-buffer)
+          ("D" "dired" project-dired)
+          ("k" "バッファ全削除" project-kill-buffers)
+          ("i" "存在しないプロジェクトを削除" project-forget-zombie-projects)]
+         ["検索系"
+          ("s" "ripgrep検索" consult-ripgrep)
+          ("r" "置換" project-query-replace-regexp)]
+         ["テスト/ビルド"
+          ("t" "テスト⇔実装切り替え" find-sibling-file)
+          ("c" "コンパイル" project-compile)]
+         ["その他"
+          ("v" "バージョン管理(magit)" magit-project-status)
+          ("!" "シェルコマンド" project-shell-command)
+          ("g" "ghqリフレッシュ" my/project-refresh-ghq-projects)
+          ("q" "終了" transient-quit-one)]])
 
- 検索系
-   _s_ ripgrep検索            _r_ 置換
-
- テスト/ビルド
-   _t_ テスト⇔実装切り替え
-
- その他
-   _v_ バージョン管理(magit等)  _!_ シェルコマンド
-   _g_ ghqリフレッシュ                            _q_ 終了
-"
-        ("p" projectile-switch-project)
-        ("f" projectile-find-file)
-        ("b" projectile-switch-to-buffer)
-        ("D" projectile-dired)
-        ("k" projectile-kill-buffers)
-        ("i" projectile-invalidate-cache)
-        ("s" projectile-ripgrep)
-        ("r" projectile-replace)
-        ("t" projectile-toggle-between-implementation-and-test)
-        ("v" projectile-vc)
-        ("!" projectile-run-shell-command-in-root)
-        ("g" my/projectile-refresh-ghq-projects)
-        ("q" nil))
-
-      ;; DAP (デバッグ)
-      (defhydra hydra-dap (:hint nil)
-        "
-DAP: _d_:debug _b_:breakpoint _n_:next _i_:step-in _o_:step-out _c_:continue _r_:repl _q_:quit
-"
-        ("d" dap-debug)
-        ("b" dap-breakpoint-toggle)
-        ("n" dap-next)
-        ("i" dap-step-in)
-        ("o" dap-step-out)
-        ("c" dap-continue)
-        ("r" dap-ui-repl)
-        ("q" dap-disconnect :exit t)))
+      ;; DAP (デバッグ・連続操作)
+      (transient-define-prefix my/transient-dap ()
+        "DAP (デバッグ)"
+        :transient-suffix 'transient--do-stay
+        [["実行"
+          ("d" "debug" dap-debug)
+          ("b" "breakpoint" dap-breakpoint-toggle)
+          ("c" "continue" dap-continue)]
+         ["ステップ"
+          ("n" "next" dap-next)
+          ("i" "step-in" dap-step-in)
+          ("o" "step-out" dap-step-out)]
+         [""
+          ("r" "repl" dap-ui-repl)
+          ("q" "切断して終了" dap-disconnect :transient nil)]]))
 
     ;; キーバインド
-    (leaf *hydra-keybinds
-      :bind (("C-; w r" . hydra-window-resize/body)
-             ("C-; d u" . hydra-dev-ui/body)
-             ("C-; d t" . hydra-dev-tool/body)
-             ("C-; e"   . hydra-edit/body)
-             ("C-; p"   . hydra-puni/body)
-             ("C-; P"   . hydra-projectile/body)
-             ("C-; d d" . hydra-dap/body)))
+    (leaf *transient-keybinds
+      :bind (("C-; w r" . my/transient-window-resize)
+             ("C-; d u" . my/transient-dev-ui)
+             ("C-; d t" . my/transient-dev-tool)
+             ("C-; e"   . my/transient-edit)
+             ("C-; p"   . my/transient-puni)
+             ("C-; P"   . my/transient-project)
+             ("C-; d d" . my/transient-dap)))
 
-    ) ; end of hydra設定===================================================================
+    ) ; end of transientメニュー設定========================================================
 
 
   (leaf *各種便利機能=====================================================================
@@ -856,7 +801,16 @@ DAP: _d_:debug _b_:breakpoint _n_:next _i_:step-in _o_:step-out _c_:continue _r_
         :hook
         (after-init-hook . vertico-mode)
         (after-init-hook . savehist-mode) ; 順番を保存
-        ))
+        )
+      (leaf vertico-directory
+        :doc "verticoに同梱の拡張。ファイル選択中にDEL(C-h)/M-DELでパスを1階層ずつ削除できる"
+        :doc "~/ や / を入力した時に、それより前の入力を消して表示を整える(tidy)"
+        :after vertico
+        :bind (:vertico-map
+               ("RET"   . vertico-directory-enter)
+               ("DEL"   . vertico-directory-delete-char)
+               ("M-DEL" . vertico-directory-delete-word))
+        :hook (rfn-eshadow-update-overlay-hook . vertico-directory-tidy)))
 
     (leaf *色々な局面で便利な補完を実行---------------------------------------------------
       :doc "consult.elを今まで適当にコピペ設定で使っていたが、ちゃんと設定していく"
@@ -919,38 +873,51 @@ DAP: _d_:debug _b_:breakpoint _n_:next _i_:step-in _o_:step-out _c_:continue _r_
         :custom
         ((completion-styles . '(orderless basic))
          (completion-category-defaults . nil)
-         (completion-category-overrides . '((file (styles partial-completion))))
+         ;; lsp-capf: lsp-modeの補完候補もorderlessで絞り込む（lsp-mode標準はサーバ側の絞り込みのみ）
+         ;; overridesはlsp-modeがcompletion-category-defaultsに入れる設定より優先される
+         (completion-category-overrides . '((file (styles partial-completion))
+                                            (lsp-capf (styles orderless basic))))
          (completion-ignore-case . t)
          (orderless-matching-styles
           . '(orderless-literal)))))
 
     (leaf *特定ディレクトリ配下をプロジェクトとして扱う-----------------------------------
-      :doc "treemacs君と組み合わせると、tree表示を良い感じにしてくれて便利"
-      :doc "一方、設定次第ではパフォーマンスに影響があるので注意すること（↓参照）"
-      :url "https://blog.tomoyukim.net/post/2022/08/19/084659/"
+      :doc "Emacs標準のproject.elを使う（projectileから移行）"
+      :doc "consult・treemacs・doom-modeline・magitなど、周辺パッケージもproject.elに対応している"
+      :doc "標準のキーバインドは C-x p（プロジェクト用プレフィックス）。メニューは C-; P"
       :config
-      (leaf ripgrep
-        :doc "projectile-ripgrep の依存パッケージ"
-        :url "https://github.com/nlamirault/ripgrep.el"
-        :ensure t)
-
-      (leaf projectile
-        :url "https://github.com/bbatsov/projectile"
-        :ensure t
+      (leaf project
         :custom
-        (projectile-dynamic-mode-line . nil)
-        (projectile-switch-project-action . #'projectile-dired)
+        ;; プロジェクトを切り替えたら、メニューを出さずにすぐdiredを開く
+        (project-switch-commands . 'project-dired)
         :preface
-        (defun my/projectile-refresh-ghq-projects ()
-          "ghqで管理しているリポジトリでprojectile-known-projectsをリフレッシュ"
+        (defun my/project-refresh-ghq-projects ()
+          "既知のプロジェクトを、ghqで管理しているリポジトリだけにする。"
           (interactive)
-          (setq projectile-known-projects nil)
-          (dolist (repo (split-string (shell-command-to-string "ghq list -p") "\n" t))
-            (projectile-add-known-project repo))
-          (projectile-save-known-projects)
-          (message "Refreshed: %d ghq projects" (length projectile-known-projects)))
-        :hook
-        (after-init-hook . projectile-mode)))
+          (require 'project)
+          (let ((inhibit-message t))
+            ;; いったん全て忘れてから、ghqのリポジトリを登録し直す
+            (dolist (root (project-known-project-roots))
+              (project-forget-project root))
+            (dolist (repo (split-string (shell-command-to-string "ghq list -p") "\n" t))
+              (when-let* ((pr (project-current nil repo)))
+                (project-remember-project pr))))
+          (message "Refreshed: %d ghq projects" (length (project-known-project-roots)))))
+
+      (leaf *テストと実装の切り替え
+        :doc "標準のfind-sibling-file (Emacs 29+) で、projectileのテスト⇔実装切り替えを代替する"
+        :doc "ルールは「対応するファイル名の正規表現」。存在するファイルだけが候補になる"
+        :custom
+        (find-sibling-rules
+         . '(;; Java (Maven/Gradle): src/main/java/.../Foo.java ⇔ src/test/java/.../FooTest.java
+             ("src/main/java/\\(.+\\)\\.java\\'" "src/test/java/\\1Test.java")
+             ("src/test/java/\\(.+\\)Test\\.java\\'" "src/main/java/\\1.java")
+             ;; JS/TS: foo.ts ⇔ foo.test.ts / foo.spec.ts（同じディレクトリ）
+             ("\\([^/]+\\)\\.\\(?:test\\|spec\\)\\.\\([jt]sx?\\)\\'" "\\1.\\2")
+             ("\\([^/]+\\)\\.\\([jt]sx?\\)\\'" "\\1.test.\\2" "\\1.spec.\\2")
+             ;; Python: foo.py ⇔ test_foo.py（同じディレクトリ）
+             ("test_\\([^/]+\\)\\.py\\'" "\\1.py")
+             ("\\([^/]+\\)\\.py\\'" "test_\\1.py")))))
 
     (leaf *ツリービュー設定---------------------------------------------------------------
       :doc "NeoTreeとかもあるけど、他のプラグインと統合しやすそうなTreemacsを選択"
@@ -966,7 +933,7 @@ DAP: _d_:debug _b_:breakpoint _n_:next _i_:step-in _o_:step-out _c_:continue _r_
           (setq treemacs-text-scale -1))
         :config
         (treemacs-follow-mode t)                        ; 追従させる
-        (treemacs-project-follow-mode t)                ; projectileと連動
+        (treemacs-project-follow-mode t)                ; 現在のプロジェクト(project.el)に追従
         (treemacs-filewatch-mode t)                     ; 外部でファイルが増えたり減ったり名前変わっても反映
         (treemacs-fringe-indicator-mode 'always)        ; 選択されてるインジケーターを常に表示
         (treemacs-hide-gitignored-files-mode nil)       ; gitignore指定されていても表示
@@ -1055,26 +1022,12 @@ DAP: _d_:debug _b_:breakpoint _n_:next _i_:step-in _o_:step-out _c_:continue _r_
         :bind (("C-." . embark-act))
                ;; ("C-," . embark-dwim) ; embark-act → RET でデフォルトアクション実行と同じ
                ;; embark-export は C-. → E、embark-bindings は C-h が embark形式になっているので専用キー不要
-        :custom (prefix-help-command . #'embark-prefix-help-command) ;; Embarkを用いたキーバインドヘルプ改善
-        :config
-        ;; Embark のアクションや変換候補を、which-key を使って視覚的に表示する設定
-        (defun my/embark-which-key-indicator ()
-          "An embark indicator that displays keymaps using which-key."
-          (lambda (&optional keymap targets _prefix)
-            (if (null keymap)
-                (which-key--hide-popup-ignore-command)
-              (which-key--show-keymap
-               (if (eq (plist-get (car targets) :type) 'embark-become)
-                   "Become"
-                 (format "Act on %s '%s'%s"
-                         (plist-get (car targets) :type)
-                         (embark--truncate-target (plist-get (car targets) :target))
-                         (if (cdr targets) "…" "")))
-               keymap nil nil 'no-paging))))
-        (setq embark-indicators
-              '(my/embark-which-key-indicator
-                embark-highlight-indicator
-                embark-isearch-highlight-indicator)))
+        :custom
+        (prefix-help-command . #'embark-prefix-help-command) ;; Embarkを用いたキーバインドヘルプ改善
+        ;; アクション一覧の表示は embark 標準の embark-mixed-indicator に任せる
+        ;; （which-keyの内部関数に頼る自前インジケータは、Emacsの更新で壊れやすいのでやめた）
+        ;; すぐにキーを押せば一覧は出ず、少し待つと一覧がポップアップする
+        (embark-mixed-indicator-delay . 0.5))
       ;; embark-consultの導入
       (leaf embark-consult
         :ensure t
@@ -1523,7 +1476,36 @@ mmdc が見つからない場合はスキップ。"
         :init
         ;; LSPの大きなJSONレスポンスを効率よく読むため1MBに拡張(デフォルト4KB)
         (setq read-process-output-max (* 1024 1024))
-        :hook (lsp-mode-hook . lsp-enable-which-key-integration))
+        :hook (lsp-mode-hook . lsp-enable-which-key-integration)
+        :config
+        ;; --- emacs-lsp-booster ---
+        ;; https://github.com/blahgeek/emacs-lsp-booster
+        ;; LSPサーバとの間に小さなプログラムを挟み、JSONをEmacsが速く読める形に変換してもらう
+        ;; emacs-lsp-booster が PATH に無ければ何もしない（nixpkgs#emacs-lsp-booster で導入）
+        ;; lsp-use-plists が有効であることが前提（early-init.el の LSP_USE_PLISTS を参照）
+        (defun my/lsp-booster--advice-json-parse (old-fn &rest args)
+          "boosterが返すバイトコードを読み、だめなら通常のJSONとして読む。"
+          (or (when (equal (following-char) ?#)
+                (let ((bytecode (read (current-buffer))))
+                  (when (byte-code-function-p bytecode)
+                    (funcall bytecode))))
+              (apply old-fn args)))
+        (defun my/lsp-booster--advice-final-command (old-fn cmd &optional test?)
+          "LSPサーバの起動コマンドの前に emacs-lsp-booster を付ける。"
+          (let ((orig-result (funcall old-fn cmd test?)))
+            (if (and (not test?)                             ; lsp-server-present? の判定時は付けない
+                     (not (file-remote-p default-directory)) ; リモートは対象外
+                     lsp-use-plists
+                     (not (functionp 'json-rpc-connection))  ; ネイティブjson-rpcがあれば不要
+                     (executable-find "emacs-lsp-booster"))
+                (progn
+                  ;; exec-pathから解決したフルパスを渡す（PATHに無いサーバでも起動できるように）
+                  (when-let* ((command-from-exec-path (executable-find (car orig-result))))
+                    (setcar orig-result command-from-exec-path))
+                  (cons "emacs-lsp-booster" orig-result))
+              orig-result)))
+        (advice-add 'json-parse-buffer :around #'my/lsp-booster--advice-json-parse)
+        (advice-add 'lsp-resolve-final-command :around #'my/lsp-booster--advice-final-command))
       (leaf lsp-ui
         :doc "ハイレベルなUIを提供してくれるらしい。が、まだちゃんとわかってない"
         :doc "https://qiita.com/Ladicle/items/feb5f9dce9adf89652cf#emacs26の機能をフル活用したモダンなui----lsp-ui を参考にすると良いかもしれない"
@@ -1650,10 +1632,9 @@ mmdc が見つからない場合はスキップ。"
         ))
 
     (leaf *nvimの設定をEmacsでやることもあるよね（Lua弄ることもあるよね）-----------------
-      :doc "activeなluaのtreesitter見つけられなかったのでlua-ts-modeではなくlua-mode使う"
+      :doc "Emacs 30+ビルトインのlua-ts-modeを使う（文法の取得元はlua-ts-modeが登録してくれる）"
       :config
-      (leaf lua-mode
-        :ensure t
+      (leaf lua-ts-mode
         :mode "\\.lua\\'"))
 
     (leaf *shell(bash) -------------------------------------------------------------------
