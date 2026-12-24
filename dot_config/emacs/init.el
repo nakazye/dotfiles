@@ -1021,7 +1021,9 @@
         :ensure t
         :bind (("C-." . embark-act))
                ;; ("C-," . embark-dwim) ; embark-act → RET でデフォルトアクション実行と同じ
-               ;; embark-export は C-. → E、embark-bindings は C-h が embark形式になっているので専用キー不要
+               ;; embark-export は C-. → E で使えるので専用キー不要
+               ;; キーの続き一覧は、プレフィックスの後に ? か F1（例: C-; ?）でembark形式の一覧が出る
+               ;; （C-hはバックスペースに置き換えているので、プレフィックスの後のC-hはヘルプにならない）
         :custom
         (prefix-help-command . #'embark-prefix-help-command) ;; Embarkを用いたキーバインドヘルプ改善
         ;; アクション一覧の表示は embark 標準の embark-mixed-indicator に任せる
