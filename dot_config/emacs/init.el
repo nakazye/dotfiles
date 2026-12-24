@@ -18,6 +18,7 @@
 
     (leaf *言語設定-----------------------------------------------------------------------
       :doc "Emacsが扱う文字コードの設定"
+      :doc "set-language-environmentは、macで漢字が中華フォントで表示されるのを防ぐ役割も兼ねる"
       :config
       (set-language-environment "Japanese")
       (prefer-coding-system  'utf-8-unix))
@@ -206,10 +207,6 @@
       :doc "半角にしても改善しない場合は nil に戻す"
       :custom (cjk-ambiguous-chars-are-wide . t))
 
-    (leaf *日本語の表示に中華フォントが混ざるのを防ぐ-------------------------------------
-      :doc "なんかmacで表示がガタガタするなと思ったら、漢字が中華フォントになっていたので設定"
-      :config (set-language-environment "Japanese"))
-
     (leaf *絵文字のサイズを設定-----------------------------------------------------------
       :doc "Noto Emoji（モノクロ版）を使用。サイズ調整が効くので幅・高さが崩れにくい"
       :config
@@ -356,6 +353,9 @@
       (leaf treesit
         :doc "Emacs 29+ ビルトインのtree-sitter統合"
         :custom
+        ;;; 指定した *-ts-mode に major-mode-remap-alist 経由で切り替える (Emacs 31+)
+        ;;; 例: java-mode → java-ts-mode, python-mode → python-ts-mode
+        (treesit-enabled-modes . '(java-ts-mode python-ts-mode))
         ;;; 構文定義ファイル
         (treesit-language-source-alist
          . '(
@@ -392,14 +392,31 @@
                                  (dir (nth 2 rest)))
                             (list lang url rev dir "/usr/bin/cc" "/usr/bin/c++")))
                         treesit-language-source-alist)))
-        (mapc (lambda (lang)
-                (unless (treesit-language-available-p lang nil)
-                  (treesit-install-language-grammar lang)))
-              (mapcar #'car treesit-language-source-alist))
+        ;;; 文法のビルドは時間がかかり起動が止まって見えるので、起動時は不足の通知だけにする
+        ;;; 新しい環境では M-x my/treesit-install-missing-grammars を実行する
+        (defun my/treesit-missing-grammars ()
+          "`treesit-language-source-alist'のうち未インストールの言語のリストを返す。"
+          (seq-remove (lambda (lang) (treesit-language-available-p lang nil))
+                      (mapcar #'car treesit-language-source-alist)))
+        (defun my/treesit-install-missing-grammars ()
+          "未インストールのtree-sitter文法をまとめてインストールする。"
+          (interactive)
+          (let ((missing (my/treesit-missing-grammars)))
+            (if (null missing)
+                (message "tree-sitter: 全ての文法がインストール済みです")
+              (mapc #'treesit-install-language-grammar missing)
+              (message "tree-sitter: インストールしました: %s" missing))))
+        (when-let* ((missing (my/treesit-missing-grammars)))
+          (message "tree-sitter: 未インストールの文法があります %s (M-x my/treesit-install-missing-grammars)"
+                   missing))
         ))
 
     (leaf *ウィンドウ操作を便利に --------------------------------------------------------
       :config
+      (leaf posframe
+        :doc "ace-window-posframe-modeで必要（ace-windowの依存には含まれない）"
+        :url "https://github.com/tumashu/posframe"
+        :ensure t)
       (leaf ace-window
         :url "https://github.com/abo-abo/ace-window"
         :ensure t
@@ -474,6 +491,10 @@
       (indent-tabs-mode        . nil)   ; タブをスペースで
       (show-trailing-whitespace . t)    ; 末尾スペースを可視化
       )
+
+    (leaf *プロジェクトの.editorconfigに従う-----------------------------------------------
+      :doc "Emacs 30からビルトイン。インデント幅や改行コードなどをプロジェクト側の設定に合わせる"
+      :global-minor-mode editorconfig-mode)
 
     (leaf *リージョン選択中に入力すると、選択範囲を消して入力-----------------------------
       :global-minor-mode delete-selection-mode)
@@ -722,10 +743,9 @@ DAP: _d_:debug _b_:breakpoint _n_:next _i_:step-in _o_:step-out _c_:continue _r_
     (leaf *キーバインド表示---------------------------------------------------------------
       :config
       (leaf which-key
-        :url "https://github.com/justbur/emacs-which-key"
-        :ensure t
+        :doc "Emacs 30からビルトイン"
+        :global-minor-mode which-key-mode
         :config
-        (which-key-mode)
         ;; C-;リーダーキー用
         (which-key-add-key-based-replacements
           "C-; a"   "AI"
@@ -761,13 +781,14 @@ DAP: _d_:debug _b_:breakpoint _n_:next _i_:step-in _o_:step-out _c_:continue _r_
       (recentf-max-saved-items . 20000)
       (recentf-max-menu-items  . 20000)
       (recentf-auto-cleanup    . 'never)
+      ;; 要素は正規表現（globではない）。パスは展開済みの絶対パスと照合される
       (recentf-exclude
-       . '((expand-file-name package-user-dir)
-           "~/.config/emacs/var/"
-           "~/.config/emacs/etc/"
-           "*.png"
-           "*.jpeg"
-           ".org_archive"
+       . `(,(regexp-quote (expand-file-name package-user-dir))
+           ,(regexp-quote (expand-file-name "var/" user-emacs-directory))
+           ,(regexp-quote (expand-file-name "etc/" user-emacs-directory))
+           "\\.png\\'"
+           "\\.jpe?g\\'"
+           "\\.org_archive\\'"
            "COMMIT_EDITMSG\\'")))
 
     (leaf *diredでバッファが増殖しないようにする------------------------------------------
@@ -889,15 +910,19 @@ DAP: _d_:debug _b_:breakpoint _n_:next _i_:step-in _o_:step-out _c_:continue _r_
     (leaf *fuzzyにfindさせる--------------------------------------------------------------
       :doc "設定しているorderless-literalは、hogeを「*hoge*」としてfindしてくれる"
       :doc "completion-ignore-caseで大文字小文字を常に無視"
+      :doc "basicはorderlessでマッチしない場面（一部のcapfなど）のフォールバック"
+      :doc "ファイル補完はpartial-completionで ~/.c/em → ~/.config/emacs のように展開できる"
       :config
       (leaf orderless
         :url "https://github.com/oantolin/orderless"
         :ensure t
         :custom
-        `((completion-styles . '(orderless))
-          (completion-ignore-case . t)
-          (orderless-matching-styles
-           . '(orderless-literal)))))
+        ((completion-styles . '(orderless basic))
+         (completion-category-defaults . nil)
+         (completion-category-overrides . '((file (styles partial-completion))))
+         (completion-ignore-case . t)
+         (orderless-matching-styles
+          . '(orderless-literal)))))
 
     (leaf *特定ディレクトリ配下をプロジェクトとして扱う-----------------------------------
       :doc "treemacs君と組み合わせると、tree表示を良い感じにしてくれて便利"
@@ -958,7 +983,7 @@ DAP: _d_:debug _b_:breakpoint _n_:next _i_:step-in _o_:step-out _c_:continue _r_
 
     (leaf *編集中にぺろんと補完するやつ---------------------------------------------------
       :doc "companyにお世話になっていたけど、令和はcorfu+capeらしいので試す"
-      :doc "なお、標準ではCUIで動作しない（corfu-terminalが別途必要）。Emacs 31から動作するとのこと。先は長い・・・"
+      :doc "Emacs 31からTTYでもchild frameが使えるので、CUIでもそのまま動作する（corfu-terminalは不要になった）"
       :config
       (leaf corfu
         :url "https://github.com/minad/corfu"
@@ -986,14 +1011,7 @@ DAP: _d_:debug _b_:breakpoint _n_:next _i_:step-in _o_:step-out _c_:continue _r_
           (add-to-list 'corfu-margin-formatters #'nerd-icons-corfu-formatter)
           ;; 無理やりスペースの幅を調整する(20241202.2355の元コードから。Ambiguous-width characters絡みの問題と理解している)
           ;; 元コードを上書きしたいので、customは使わない
-          (setq nerd-icons-corfu--space  "  "))
-        ;; CUIで利用できる様にするよ
-        (leaf corfu-terminal
-          :url "https://codeberg.org/akib/emacs-corfu-terminal"
-          :unless (display-graphic-p) ; GUI 環境ではスキップ
-          :ensure t
-          :config
-          (corfu-terminal-mode 1)))
+          (setq nerd-icons-corfu--space  "  ")))
       ;; 続いてcape
       (leaf cape
         :doc "Emacsの標準補完機能であるcapfsと統合する。"
@@ -1002,17 +1020,18 @@ DAP: _d_:debug _b_:breakpoint _n_:next _i_:step-in _o_:step-out _c_:continue _r_
         :ensure t
         :after corfu
         :hook
+        ;; モード別のcapfはバッファローカルに追加する（add-to-listだとグローバル値を汚す）
         ;; prog-mode: キーワードと略語
         (prog-mode-hook . (lambda ()
-                            (add-to-list 'completion-at-point-functions #'cape-keyword)
-                            (add-to-list 'completion-at-point-functions #'cape-abbrev)))
+                            (add-hook 'completion-at-point-functions #'cape-keyword nil t)
+                            (add-hook 'completion-at-point-functions #'cape-abbrev nil t)))
         ;; emacs-lisp: Elispシンボルとブロック
         (emacs-lisp-mode-hook . (lambda ()
-                                  (add-to-list 'completion-at-point-functions #'cape-elisp-symbol)
-                                  (add-to-list 'completion-at-point-functions #'cape-elisp-block)))
+                                  (add-hook 'completion-at-point-functions #'cape-elisp-symbol nil t)
+                                  (add-hook 'completion-at-point-functions #'cape-elisp-block nil t)))
         ;; org-mode: TeXコマンド
         (org-mode-hook . (lambda ()
-                           (add-to-list 'completion-at-point-functions #'cape-tex)))
+                           (add-hook 'completion-at-point-functions #'cape-tex nil t)))
         :config
         ;; グローバル: どのモードでも有用なバックエンド
         (add-to-list 'completion-at-point-functions #'cape-emoji)     ; 絵文字
@@ -1060,7 +1079,7 @@ DAP: _d_:debug _b_:breakpoint _n_:next _i_:step-in _o_:step-out _c_:continue _r_
       (leaf embark-consult
         :ensure t
         :hook
-        (embark-collect-mode . consult-preview-at-point-mode))
+        (embark-collect-mode-hook . consult-preview-at-point-mode))
       )
 
     (leaf *ediff設定----------------------------------------------------------------------
@@ -1183,11 +1202,11 @@ DAP: _d_:debug _b_:breakpoint _n_:next _i_:step-in _o_:step-out _c_:continue _r_
         :custom
         (vterm-max-scrollback . 100000)
         (vterm-buffer-name-string . "vterm: %s")
+        ;; C-hをバックスペースとしてターミナルに送信
+        :bind (:vterm-mode-map
+               ("C-h" . vterm-send-C-h))
         :hook
-        (vterm-mode-hook . (lambda()
-                             (my/terminal-mode-setup)
-                             ;; C-hをバックスペースとしてターミナルに送信
-                             (define-key vterm-mode-map (kbd "C-h") #'vterm-send-C-h))))
+        (vterm-mode-hook . my/terminal-mode-setup))
       (leaf vterm-toggle
         :ensure t)
 
@@ -1201,7 +1220,7 @@ DAP: _d_:debug _b_:breakpoint _n_:next _i_:step-in _o_:step-out _c_:continue _r_
         (defun my/eat-toggle ()
           "eat を画面下部の分割ウィンドウでトグルする。vterm-toggle と同様の挙動"
           (interactive)
-          (if-let ((win (get-buffer-window "*eat*")))
+          (if-let* ((win (get-buffer-window "*eat*")))
               (delete-window win)
             (let ((eat-buf (or (get-buffer "*eat*")
                                ;; eat 内部の pop-to-buffer-same-window を封じてバッファだけ作る
@@ -1594,10 +1613,7 @@ mmdc が見つからない場合はスキップ。"
                                "-Dsun.zip.disableMemoryMapping=true"
                                "-Xmx4G"
                                "-Xms512m"))
-          :init
-          ;; java-mode を java-ts-mode に直接リマップ (Emacs 29+)
-          ;; フック内でのモード切り替えは後続フックをスキップさせるため使わない
-          (add-to-list 'major-mode-remap-alist '(java-mode . java-ts-mode))
+          ;; java-mode → java-ts-mode のリマップは treesit-enabled-modes で設定済み
           :hook (java-ts-mode-hook . lsp-deferred))
         (leaf dap-mode
           :doc "デバッグ機能 (Debug Adapter Protocol)"
@@ -1621,9 +1637,7 @@ mmdc が見つからない場合はスキップ。"
     (leaf *Python開発の諸々 --------------------------------------------------------------
       :config
       (leaf python-ts-mode
-        :doc "python-mode を python-ts-mode にリマップ (Emacs 29+)"
-        :init
-        (add-to-list 'major-mode-remap-alist '(python-mode . python-ts-mode))
+        :doc "python-mode → python-ts-mode のリマップは treesit-enabled-modes で設定済み"
         ;;:hook (python-ts-mode-hook . lsp-deferred)
         ))
 

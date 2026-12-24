@@ -26,6 +26,13 @@
 ;;; ===================================================================================
 
 ;; --------------------------------------
+;; 起動時のGC抑制
+;; package-initialize や leaf の読み込みにも効かせたいので、leafを使わず最初に設定する
+;; 起動後は emacs-startup-hook で戻す（下の *起動後にGCを戻す を参照）
+;; --------------------------------------
+(setq gc-cons-threshold most-positive-fixnum)
+
+;; --------------------------------------
 ;; Customによる自動書き込みを無効化（init.elへの追記を防ぐ）
 ;; パッケージ読み込みより前に設定しないと間に合わない
 ;; --------------------------------------
@@ -58,8 +65,8 @@
   (startup-redirect-eln-cache (expand-file-name "var/eln-cache/" user-emacs-directory)))
 (eval-and-compile
   (customize-set-variable
-   'package-archives '(("org"    . "https://orgmode.org/elpa/")
-                       ("melpa"  . "https://melpa.org/packages/")
+   ;; orgmode.org/elpa は2021年に廃止。org は GNU ELPA から配布されている
+   'package-archives '(("melpa"  . "https://melpa.org/packages/")
                        ("gnu"    . "https://elpa.gnu.org/packages/")
                        ( "nongnu" . "https://elpa.nongnu.org/nongnu/")))
   (package-initialize)
@@ -75,8 +82,7 @@
     :config
 
     (leaf *起動時のGC抑制--------------------------------------------------------------
-      :doc "まずは最大に"
-      :custom (gc-cons-threshold . most-positive-fixnum)
+      :doc "最大化はファイル先頭のsetqで実施済み（leaf読み込み前から効かせるため）"
       :config
       (leaf *起動後にGCを戻す
         :doc "デフォルトは800000。最後に戻す"
