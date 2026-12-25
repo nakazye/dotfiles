@@ -1024,8 +1024,29 @@
                ;; embark-export は C-. → E で使えるので専用キー不要
                ;; キーの続き一覧は、プレフィックスの後に ? か F1（例: C-; ?）でembark形式の一覧が出る
                ;; （C-hはバックスペースに置き換えているので、プレフィックスの後のC-hはヘルプにならない）
+        :preface
+        (defun my/embark-prefix-help-command ()
+          "? や F1 でも、embarkのプレフィックスヘルプを出す。
+`embark-prefix-help-command' は最後のキーが `help-char'(C-h) の時しか
+そのキーを取り除かないため、? で呼ぶと何も出ない。
+最後のキーが `help-char' か `help-event-list' のキーなら取り除き、
+残りのプレフィックスのキー一覧を `embark-bindings-in-keymap' で出す。"
+          (interactive)
+          (let* ((keys (this-command-keys-vector))
+                 (last-key (and (> (length keys) 0) (aref keys (1- (length keys)))))
+                 (prefix (if (or (eql last-key help-char) (memq last-key help-event-list))
+                             (seq-take keys (1- (length keys)))
+                           keys))
+                 (keymap (key-binding prefix 'accept-default)))
+            (when (keymapp keymap)
+              (minibuffer-with-setup-hook
+                  (lambda ()
+                    (let ((pt (- (minibuffer-prompt-end) 2)))
+                      (overlay-put (make-overlay pt pt) 'before-string
+                                   (format " under %s" (key-description prefix)))))
+                (embark-bindings-in-keymap keymap)))))
         :custom
-        (prefix-help-command . #'embark-prefix-help-command) ;; Embarkを用いたキーバインドヘルプ改善
+        (prefix-help-command . #'my/embark-prefix-help-command) ;; Embarkを用いたキーバインドヘルプ改善
         ;; アクション一覧の表示は embark 標準の embark-mixed-indicator に任せる
         ;; （which-keyの内部関数に頼る自前インジケータは、Emacsの更新で壊れやすいのでやめた）
         ;; すぐにキーを押せば一覧は出ず、少し待つと一覧がポップアップする
