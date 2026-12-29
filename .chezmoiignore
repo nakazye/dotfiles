@@ -5,6 +5,9 @@
 .emacs.d/url/
 .emacs.d/themes/
 
+# claude code (マシン固有の許可設定)
+.config/emacs/.claude/settings.local.json
+
 # os
 {{- if eq .chezmoi.os "windows" }}
 .zshrc
